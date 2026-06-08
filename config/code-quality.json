@@ -1,0 +1,67 @@
+{
+  "enabled": true,
+
+  "thresholds": {
+    "crap": { "excellent": 5, "good": 15, "attention": 30 },
+    "cognitive": { "excellent": 5, "good": 10, "attention": 15 },
+    "nesting": { "excellent": 2, "good": 3, "attention": 4 },
+    "nloc": { "excellent": 20, "good": 50, "attention": 80 },
+    "params": { "max": 5 },
+    "mi": { "good": 80, "moderate": 60, "low": 40 }
+  },
+
+  "extensions": [
+    ".py", ".js", ".ts", ".tsx", ".jsx",
+    ".java", ".go", ".c", ".cpp", ".cs",
+    ".rb", ".php", ".rs", ".kt", ".swift"
+  ],
+
+  "ignore_patterns": [
+    "**/node_modules/**",
+    "**/vendor/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/.git/**",
+    "**/__pycache__/**",
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/*_test.go",
+    "**/*.min.js",
+    "**/*.min.css"
+  ],
+
+  "analysis": {
+    "min_complexity": 2,
+    "cognitive_complexity": true,
+    "nesting_depth": true,
+    "maintainability_index": true
+  },
+
+  "duplication": {
+    "enabled": false,
+    "min_tokens": 50,
+    "min_lines": 5,
+    "timeout": 60,
+    "max_report_items": 20,
+    "fallback_to_python": true
+  },
+
+  "report": {
+    "show_good_functions": false,
+    "show_attention_functions": true,
+    "show_summary": true,
+    "show_advice": true,
+    "max_functions": 30,
+    "language": "zh"
+  },
+
+  "coverage": {
+    "enabled": false,
+    "search_paths": [
+      "coverage/lcov.info",
+      "coverage/coverage.json",
+      "htmlcov/coverage.json",
+      ".coverage"
+    ]
+  }
+}
