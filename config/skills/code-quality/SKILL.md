@@ -16,6 +16,7 @@ disable-model-invocation: true
 
 - `/code-quality` — 分析当前项目 git 变更文件
 - `/code-quality --all` — 分析项目所有代码文件（不限于 git 变更）
+- `/code-quality --diff [base]` — 分析相对于基线分支新增/修改的代码（默认 base=main）
 - `/code-quality <目录路径>` — 扫描指定目录找热点函数
 - `/code-quality <文件路径>` — 分析指定文件
 - `/code-quality <文件路径> <函数名>` — 分析单个函数
@@ -42,7 +43,17 @@ analyze_project(project_root="<项目根目录绝对路径>")
 analyze_all(project_root="<项目根目录绝对路径>")
 ```
 
-### 3. 传入目录 — 找热点函数
+### 3. --diff [base] — 分析基线分支后的新增代码
+
+调用 `mcp__code-quality__analyze_diff`，比较当前分支与基线分支的差异文件：
+
+```
+analyze_diff(project_root="<项目根目录绝对路径>", base="master")
+```
+
+base 参数可选，默认 "master"。用户可指定 "main"、"develop" 或任意分支/tag/commit。
+
+### 4. 传入目录 — 找热点函数
 
 调用 `mcp__code-quality__list_hot_functions`：
 
@@ -50,7 +61,7 @@ analyze_all(project_root="<项目根目录绝对路径>")
 list_hot_functions(directory="<目录绝对路径>", top_n=20)
 ```
 
-### 4. 传入文件 — 分析文件
+### 5. 传入文件 — 分析文件
 
 调用 `mcp__code-quality__analyze_code`：
 
@@ -58,7 +69,7 @@ list_hot_functions(directory="<目录绝对路径>", top_n=20)
 analyze_code(files=["<文件绝对路径>"], project_root="<项目根目录>")
 ```
 
-### 5. 传入文件+函数名 — 分析单个函数
+### 6. 传入文件+函数名 — 分析单个函数
 
 调用 `mcp__code-quality__analyze_function`：
 

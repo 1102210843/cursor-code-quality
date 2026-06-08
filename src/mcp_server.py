@@ -6,6 +6,7 @@ Code Quality MCP Server — stdio 传输
 工具:
   analyze_project    分析项目 git 变更文件的代码质量
   analyze_all        分析项目所有代码文件的质量
+  analyze_diff       分析相对于基线分支新增/修改的代码质量
   analyze_code       分析指定文件列表的代码质量
   analyze_function   分析指定文件中的单个函数
   list_hot_functions 扫描目录找出最复杂的函数
@@ -22,7 +23,8 @@ from mcp.server.fastmcp import FastMCP
 
 from core import (
     DEFAULT_CONFIG, RATING_ICONS,
-    load_config, get_git_changed_files, filter_code_files, scan_all_code_files,
+    load_config, get_git_changed_files, get_git_diff_files,
+    filter_code_files, scan_all_code_files,
     run_analysis, normalize_path, analyze_files,
     rate_crap, rate_mi, rate_nesting, get_thresholds_for_file,
 )
@@ -38,6 +40,7 @@ mcp = FastMCP(
         "工具选择：\n"
         "- analyze_project(project_root) — 分析 git 变更文件\n"
         "- analyze_all(project_root) — 分析项目所有代码文件\n"
+        "- analyze_diff(project_root, base) — 分析相对于基线分支的新增代码\n"
         "- analyze_code(files, project_root) — 分析指定文件\n"
         "- analyze_function(file_path, function_name) — 分析单个函数\n"
         "- list_hot_functions(directory) — 找出最需重构的热点函数"
@@ -376,6 +379,27 @@ def analyze_all(project_root: str) -> str:
     file_list = scan_all_code_files(project_root, config)
     if not file_list:
         return "没有找到支持的代码文件。支持的扩展名: " + ", ".join(config["extensions"])
+
+    return run_analysis(file_list, config, project_root)
+
+
+@mcp.tool()
+def analyze_diff(project_root: str, base: str = "master") -> str:
+    """分析当前分支相对于基线分支新增/修改的代码质量。
+    比较 base...HEAD 之间的差异文件，适用于 PR/MR 代码审查场景。
+
+    Args:
+        project_root: 项目根目录的绝对路径
+        base: 基线分支名称，默认 "master"（也可以是 "main"、"develop" 或任意 commit/tag）
+    """
+    project_root = normalize_path(os.path.expanduser(project_root))
+    if not os.path.isdir(project_root):
+        return f"错误：目录不存在 - {project_root}"
+
+    config = load_config(project_root)
+    file_list, error = get_git_diff_files(project_root, base, config)
+    if error:
+        return error
 
     return run_analysis(file_list, config, project_root)
 

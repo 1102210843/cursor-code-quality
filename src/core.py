@@ -335,6 +335,29 @@ def get_git_changed_files(project_root, config):
     return results
 
 
+def get_git_diff_files(project_root, base_branch, config):
+    """获取当前分支相对于基线分支新增/修改的代码文件"""
+    if not is_git_repo(project_root):
+        return [], "当前目录不是 git 仓库"
+
+    diff_files = git_run(project_root, "diff", "--name-only", "--diff-filter=ACMR", base_branch + "...HEAD")
+    if not diff_files:
+        diff_files = git_run(project_root, "diff", "--name-only", "--diff-filter=ACMR", base_branch)
+    if not diff_files:
+        return [], f"相对于 {base_branch} 没有变更的代码文件"
+
+    extensions = set(config["extensions"])
+    ignore = config["ignore_patterns"]
+    results = []
+    for f in diff_files:
+        full_path = os.path.normpath(os.path.join(project_root, f))
+        if _is_valid_changed_file(f, full_path, extensions, ignore):
+            results.append((f, full_path))
+    if not results:
+        return [], f"相对于 {base_branch} 变更的文件均不在分析范围内"
+    return results, None
+
+
 def _rel_path_for(fp, project_root):
     if project_root and fp.startswith(os.path.normpath(project_root)):
         return os.path.relpath(fp, project_root)

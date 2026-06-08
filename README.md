@@ -29,6 +29,7 @@ AI 代码质量分析工具，通过 MCP Server 和 Cursor Skill 为 AI 客户�
 |------|------|
 | `/code-quality` | 分析当前项目 git 变更文件 |
 | `/code-quality --all` | 分析项目所有代码文件（不限 git 变更） |
+| `/code-quality --diff [base]` | 分析相对于基线分支新增/修改的代码（默认 master） |
 | `/code-quality <目录>` | 扫描指定目录找热点函数 |
 | `/code-quality <文件>` | 分析指定文件 |
 | `/code-quality <文件> <函数名>` | 分析单个函数 |
@@ -162,6 +163,7 @@ AI: [对选中的函数进行重构]
 |--------|------|
 | `analyze_project` | 分析项目 git 变更文件（需要 git 仓库） |
 | `analyze_all` | 分析项目所有代码文件（递归扫描，不限 git） |
+| `analyze_diff` | 分析相对于基线分支新增/修改的代码（适用于 PR/MR 审查） |
 | `analyze_code` | 分析指定文件列表 |
 | `analyze_function` | 分析单个函数的详细指标 |
 | `list_hot_functions` | 扫描目录找出 Top N 最复杂函数 |
@@ -381,7 +383,7 @@ args = ["/Users/<username>/.code-quality/mcp_server.py"]
 cursor-code-quality/
 ├── src/
 │   ├── core.py                 # 核心引擎（指标计算/报告生成/配置管理）
-│   └── mcp_server.py           # MCP Server（6 Tools + 4 Resources + 4 Prompts）
+│   └── mcp_server.py           # MCP Server（7 Tools + 4 Resources + 4 Prompts）
 ├── config/
 │   ├── code-quality.json       # 默认配置模板
 │   └── skills/code-quality/
