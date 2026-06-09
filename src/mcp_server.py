@@ -14,19 +14,26 @@ Code Quality MCP Server — stdio 传输
 """
 import json
 import os
+import subprocess
 import sys
+from copy import deepcopy
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(os.path.expanduser("~"), ".code-quality"))
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+INSTALLED_DIR = os.path.join(os.path.expanduser("~"), ".code-quality")
+if CURRENT_DIR not in sys.path:
+    sys.path.insert(0, CURRENT_DIR)
+if INSTALLED_DIR not in sys.path:
+    # 本地开发时优先使用仓库源码；安装目录作为兜底路径。
+    sys.path.append(INSTALLED_DIR)
 
 from mcp.server.fastmcp import FastMCP
 
 from core import (
     DEFAULT_CONFIG, RATING_ICONS,
-    load_config, get_git_changed_files, get_git_diff_files,
+    load_config, get_locale, get_git_changed_files, get_git_diff_files,
     filter_code_files, scan_all_code_files,
     run_analysis, normalize_path, analyze_files,
-    rate_crap, rate_mi, rate_nesting, get_thresholds_for_file,
+    evaluate_result_quality, result_key,
 )
 
 mcp = FastMCP(
@@ -60,7 +67,11 @@ def resource_default_config() -> str:
 @mcp.resource("docs://scoring")
 def resource_scoring_guide() -> str:
     """CRAP / CC / MI / 认知复杂度 / 嵌套深度的评分标准和公式。"""
-    from core import LANGUAGE_GROUPS, LANGUAGE_THRESHOLD_DEFAULTS
+    from core import (
+        LANGUAGE_GROUPS,
+        LANGUAGE_THRESHOLD_DEFAULTS,
+        LANGUAGE_EXTENSION_THRESHOLD_DEFAULTS,
+    )
 
     base_t = DEFAULT_CONFIG["thresholds"]
     lines = [
@@ -86,20 +97,51 @@ def resource_scoring_guide() -> str:
             f"{cog['excellent']} / {cog['good']} / {cog['attention']} |"
         )
 
+    if LANGUAGE_EXTENSION_THRESHOLD_DEFAULTS:
+        lines.extend([
+            "",
+            "内置扩展名覆盖（优先级高于语言组默认）：",
+            "",
+            "| 扩展名 | CRAP (优/良/关注) | 嵌套 (优/良/关注) | 认知 (优/良/关注) |",
+            "|--------|-------------------|-------------------|-------------------|",
+        ])
+        for ext, t in sorted(LANGUAGE_EXTENSION_THRESHOLD_DEFAULTS.items()):
+            crap = t.get("crap", base_t["crap"])
+            nest = t.get("nesting", base_t["nesting"])
+            cog = t.get("cognitive", base_t["cognitive"])
+            lines.append(
+                f"| `{ext}` | "
+                f"{crap['excellent']} / {crap['good']} / {crap['attention']} | "
+                f"{nest['excellent']} / {nest['good']} / {nest['attention']} | "
+                f"{cog['excellent']} / {cog['good']} / {cog['attention']} |"
+            )
+
     lines.extend([
         "",
         "放宽原因：",
         "- Swift/Kotlin: guard let/if let 可选解包、switch 模式匹配、do-catch 各自增加 CC",
         "- Java/C#: 显式类型、checked exception、装饰器模式增加结构复杂度",
         "- Go/Rust: 显式错误处理（if err != nil / match Result）、无异常机制",
+        "- C/C++: 指针和内存管理分支较多，默认阈值比 Go/Rust 略宽",
         "",
         "用户可通过 `language_thresholds` 按组或按扩展名覆盖。",
+        "",
+        "## 综合评级模型",
+        "",
+        "最终评级采用 **硬门槛 + 综合分**：",
+        "- 先看硬门槛：若 CRAP/CC/嵌套/MI 任一项越界，直接判定高风险（门槛系数可通过 thresholds.gate 配置）",
+        "- 否则计算综合分（0-100）：CRAP 35%、认知 20%、CC 15%、MI 15%、嵌套 10%、参数 3%、NLOC 2%",
+        "- 评级区间：85+ 优秀，70-84 良好，55-69 关注，<55 高风险",
         "",
         "## CRAP (Change Risk Anti-Patterns)",
         "",
         "公式: `CRAP(m) = CC² × (1 - cov/100)³ + CC`",
         "- CC = 圈复杂度, cov = 测试覆盖率(%)",
-        "- 未提供覆盖率时 cov=0，为最坏估计",
+        "- 当 `coverage.enabled=true` 且 `coverage.apply_to_crap=true` 时，cov 优先使用函数覆盖率",
+        "- 未提供覆盖率或未命中函数行号时 cov=0，为最坏估计",
+        "- 可通过 `coverage.apply_to_crap=false` 主动关闭覆盖率接入",
+        "- 报告会展示函数覆盖率命中率；若仅部分命中，会给出显式告警",
+        "- 当覆盖率文件解析失败时，报告会显示失败原因（文件缺失/格式不支持/命令缺失等）",
         "",
         "## 圈复杂度 (Cyclomatic Complexity, CC)",
         "",
@@ -121,7 +163,8 @@ def resource_scoring_guide() -> str:
         "",
         "## 可维护性指数 (Maintainability Index, MI)",
         "",
-        "公式: `MI = max(0, (171 - 5.2×ln(V) - 0.23×CC - 16.2×ln(LOC)) / 171 × 100)`",
+        "当前实现采用简化公式（不含 Halstead Volume）：",
+        "公式: `MI = max(0, (171 - 21.4×ln(LOC) - 0.23×CC) / 171 × 100)`",
         "",
         "## 优化策略",
         "",
@@ -213,9 +256,37 @@ def resource_config_guide() -> str:
 }
 ```
 
+### 调整硬门槛系数
+```json
+{
+  "thresholds": {
+    "gate": { "crap_factor": 1.5, "cc_factor": 1.3, "nesting_offset": 2 }
+  }
+}
+```
+
 ### 开启重复代码检测
 ```json
 { "duplication": { "enabled": true } }
+```
+
+### 主动关闭 coverage 接入 CRAP
+```json
+{
+  "coverage": {
+    "enabled": false
+  }
+}
+```
+
+或仅关闭 CRAP 接入（保留覆盖率文件扫描能力）：
+
+```json
+{
+  "coverage": {
+    "apply_to_crap": false
+  }
+}
 ```
 
 ### 英文报告
@@ -287,7 +358,7 @@ def refactor_function(file_path: str, function_name: str) -> str:
     return f"""请分析并优化文件 "{file_path}" 中的函数 "{function_name}"。
 
 步骤：
-1. 调用 `analyze_function` 获取该函数的详细质量指标
+1. 调用 `analyze_function` 获取该函数的详细质量指标（若同名函数冲突，可使用 `函数名@L起始行`）
 2. 展示当前指标：CRAP、圈复杂度、认知复杂度、嵌套深度、MI
 3. 列出该函数的具体问题和可选优化策略：
    - CRAP 过高 → 提取子函数 / 降低分支复杂度
@@ -308,7 +379,7 @@ def find_refactor_targets(directory: str) -> str:
 
 步骤：
 1. 调用 `list_hot_functions` 扫描目录 "{directory}"，获取 Top 20 热点函数
-2. 展示热点函数列表（按 CRAP 降序）
+2. 展示热点函数列表（按综合评分升序，越低越优先）
 重要：只展示分析结果，不要自动修改任何代码。等待用户从报告中选择需要优化的函数后再执行重构。"""
 
 
@@ -336,6 +407,13 @@ def setup_config(project_root: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _check_enabled(config):
+    """检查全局开关，返回提示文案或 None。"""
+    if not config.get("enabled", True):
+        return get_locale(config)["disabled_msg"]
+    return None
+
+
 @mcp.tool()
 def analyze_project(project_root: str) -> str:
     """分析项目中 git 变更文件的代码质量，返回 CRAP/CC/MI 等指标报告。
@@ -346,12 +424,16 @@ def analyze_project(project_root: str) -> str:
     """
     project_root = normalize_path(os.path.expanduser(project_root))
     if not os.path.isdir(project_root):
-        return f"错误：目录不存在 - {project_root}"
+        L = get_locale(load_config())
+        return L["err_dir_not_found"].format(path=project_root)
 
     config = load_config(project_root)
-    file_list = get_git_changed_files(project_root, config)
-    if not file_list:
-        return "没有检测到 git 变更的代码文件。请确认目录是 git 仓库且有未提交的变更。"
+    disabled_msg = _check_enabled(config)
+    if disabled_msg:
+        return disabled_msg
+    file_list, error = get_git_changed_files(project_root, config)
+    if error:
+        return error
 
     return run_analysis(file_list, config, project_root)
 
@@ -361,6 +443,60 @@ def _resolve_project_root(project_root):
         return None
     pr = normalize_path(os.path.expanduser(project_root))
     return pr if os.path.isdir(pr) else None
+
+
+def _find_config_root(start_dir):
+    current = os.path.normpath(start_dir)
+    while True:
+        if os.path.isfile(os.path.join(current, ".code-quality.json")):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return None
+
+
+def _resolve_file_project_root(file_path):
+    """尽量定位文件所属项目根：git 根 > 配置根 > 文件所在目录。"""
+    start_dir = os.path.dirname(os.path.realpath(file_path))
+    try:
+        result = subprocess.run(
+            ["git", "-C", start_dir, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            git_root = os.path.realpath(normalize_path(result.stdout.strip()))
+            if os.path.isdir(git_root):
+                return git_root
+    except Exception:
+        pass
+
+    config_root = _find_config_root(start_dir)
+    if config_root:
+        return os.path.realpath(config_root)
+    return os.path.realpath(start_dir)
+
+
+def _infer_project_root_from_files(file_paths):
+    roots = set()
+    for fp in file_paths:
+        if not os.path.isfile(fp):
+            continue
+        roots.add(os.path.realpath(_resolve_file_project_root(fp)))
+    if len(roots) == 1:
+        return roots.pop()
+    return None
+
+
+def _truncate_file_list(file_list, config):
+    """按 max_files 截断文件列表，返回 (截断后列表, 是否截断)。"""
+    max_files = config["analysis"].get("max_files", 500)
+    if max_files > 0 and len(file_list) > max_files:
+        return file_list[:max_files], True
+    return file_list, False
 
 
 @mcp.tool()
@@ -373,14 +509,23 @@ def analyze_all(project_root: str) -> str:
     """
     project_root = normalize_path(os.path.expanduser(project_root))
     if not os.path.isdir(project_root):
-        return f"错误：目录不存在 - {project_root}"
+        return get_locale(load_config())["err_dir_not_found"].format(path=project_root)
 
     config = load_config(project_root)
+    disabled_msg = _check_enabled(config)
+    if disabled_msg:
+        return disabled_msg
+    L = get_locale(config)
     file_list = scan_all_code_files(project_root, config)
     if not file_list:
-        return "没有找到支持的代码文件。支持的扩展名: " + ", ".join(config["extensions"])
+        return L["err_no_code_files"].format(exts=", ".join(config["extensions"]))
 
-    return run_analysis(file_list, config, project_root)
+    file_list, truncated = _truncate_file_list(file_list, config)
+    report = run_analysis(file_list, config, project_root)
+    if truncated:
+        max_files = config["analysis"].get("max_files", 500)
+        report = L["warn_files_truncated"].format(max=max_files) + "\n\n" + report
+    return report
 
 
 @mcp.tool()
@@ -394,14 +539,29 @@ def analyze_diff(project_root: str, base: str = "master") -> str:
     """
     project_root = normalize_path(os.path.expanduser(project_root))
     if not os.path.isdir(project_root):
-        return f"错误：目录不存在 - {project_root}"
+        L = get_locale(load_config())
+        return L["err_dir_not_found"].format(path=project_root)
 
     config = load_config(project_root)
+    disabled_msg = _check_enabled(config)
+    if disabled_msg:
+        return disabled_msg
     file_list, error = get_git_diff_files(project_root, base, config)
     if error:
         return error
 
     return run_analysis(file_list, config, project_root)
+
+
+def _infer_base_dir(normalized_files):
+    """从已规范化的文件列表推断公共基目录。"""
+    existing = [os.path.dirname(f) for f in normalized_files if os.path.isfile(f)]
+    if not existing:
+        return None
+    try:
+        return os.path.commonpath(existing)
+    except ValueError:
+        return None
 
 
 @mcp.tool()
@@ -414,14 +574,24 @@ def analyze_code(files: list[str], project_root: str = "") -> str:
         project_root: 可选，项目根目录（用于加载项目级配置和相对路径计算）
     """
     if not files:
-        return "错误：文件列表为空"
+        return get_locale(load_config())["err_file_list_empty"]
 
-    normalized = [normalize_path(os.path.expanduser(f)) for f in files]
-    pr = _resolve_project_root(project_root)
+    normalized = [os.path.realpath(normalize_path(os.path.expanduser(f))) for f in files]
+    pr = _resolve_project_root(project_root) or _infer_project_root_from_files(normalized)
     config = load_config(pr)
-    file_list = filter_code_files(normalized, pr or os.getcwd(), config)
+    disabled_msg = _check_enabled(config)
+    if disabled_msg:
+        return disabled_msg
+    L = get_locale(config)
+
+    if pr is None:
+        config = deepcopy(config)
+        config.setdefault("coverage", {})["enabled"] = False
+
+    base_dir = pr or _infer_base_dir(normalized) or os.getcwd()
+    file_list = filter_code_files(normalized, base_dir, config)
     if not file_list:
-        return "没有找到支持的代码文件。支持的扩展名: " + ", ".join(config["extensions"])
+        return L["err_no_code_files"].format(exts=", ".join(config["extensions"]))
 
     return run_analysis(file_list, config, pr)
 
@@ -443,38 +613,118 @@ def get_config(project_root: str = "") -> str:
 
 
 def _format_function_report(r, fp, config):
-    t = get_thresholds_for_file(fp, config)
-    crap_rating = rate_crap(r["crap"], t["crap"])
-    mi_rating = rate_mi(r["mi"], t["mi"])
-    nest_rating = rate_nesting(r["nesting"], t["nesting"])
-    return "\n".join([
-        f"## `{r['function']}()` 质量指标",
-        f"- 文件: `{fp}`",
-        f"- 行号: L{r['start_line']}-{r['end_line']} ({r['nloc']} 行)",
-        f"- 参数: {r['params']} 个",
+    L = get_locale(config)
+    quality = evaluate_result_quality(r, config)
+    metric = quality["metric_ratings"]
+    overall = quality["overall_rating"]
+    cognitive_val = r.get("cognitive", "-")
+    coverage_val = r.get("coverage")
+    coverage_display = f"{coverage_val:.1f}%" if isinstance(coverage_val, (int, float)) else "N/A"
+    mi_value = r.get("mi")
+    mi_display = f"{mi_value:.1f}" if isinstance(mi_value, (int, float)) else "N/A"
+    mi_rating = metric.get("mi")
+    mi_rating_display = f"{RATING_ICONS[mi_rating]} {mi_rating}" if mi_rating else "-"
+    lines = [
+        f"## {L['func_report_title'].format(func=r['function'])}",
+        f"- {L['func_file']}: `{fp}`",
+        f"- {L['func_lines']}: L{r['start_line']}-{r['end_line']} ({L['func_line_fmt'].format(nloc=r['nloc'])})",
+        f"- {L['func_params_label']}: {L['func_params_fmt'].format(n=r['params'])}",
+        f"- {L['func_overall']}: {quality['quality_score']:.1f} ({RATING_ICONS[overall]} {overall})",
         "",
-        "| 指标 | 值 | 评级 |",
+        f"| {L['func_metric']} | {L['func_value']} | {L['func_rating']} |",
         "|------|-----|------|",
-        f"| 圈复杂度 (CC) | {r['complexity']} | - |",
-        f"| CRAP | {r['crap']} | {RATING_ICONS[crap_rating]} {crap_rating} |",
-        f"| 认知复杂度 | {r.get('cognitive', '-')} | - |",
-        f"| 嵌套深度 | {r['nesting']} | {RATING_ICONS[nest_rating]} {nest_rating} |",
-        f"| 可维护性 (MI) | {r['mi']} | {RATING_ICONS[mi_rating]} {mi_rating} |",
-    ])
+        f"| {L['func_cc']} | {r['complexity']} | {RATING_ICONS[metric['cc']]} {metric['cc']} |",
+        f"| {L['func_crap']} | {r['crap']} | {RATING_ICONS[metric['crap']]} {metric['crap']} |",
+        f"| {L['func_coverage']} | {coverage_display} | - |",
+        f"| {L['func_cognitive']} | {cognitive_val} | {RATING_ICONS[metric['cognitive']]} {metric['cognitive']} |",
+        f"| {L['func_nesting']} | {r['nesting']} | {RATING_ICONS[metric['nesting']]} {metric['nesting']} |",
+        f"| {L['func_mi']} | {mi_display} | {mi_rating_display} |",
+        f"| {L['func_params']} | {r['params']} | {RATING_ICONS[metric['params']]} {metric['params']} |",
+        f"| {L['func_nloc']} | {r['nloc']} | {RATING_ICONS[metric['nloc']]} {metric['nloc']} |",
+    ]
+    if quality["gate_reasons"]:
+        lines.extend([
+            "",
+            f"{L['func_gate_hit']}: " + ", ".join(quality["gate_reasons"]),
+        ])
+    return "\n".join(lines)
 
 
-def _find_function_in_results(results, function_name):
-    for r in results:
-        if r["function"] == function_name:
+def _parse_function_selector(selector):
+    raw = (selector or "").strip()
+    if not raw:
+        return "", None
+    for marker in ("@L", "@l"):
+        if marker not in raw:
+            continue
+        name, line = raw.rsplit(marker, 1)
+        name = name.strip()
+        if not name:
+            return raw, None
+        return name, int(line) if line.isdigit() else None
+    return raw, None
+
+
+def _find_function_matches(results, function_name):
+    target = function_name.strip()
+    if not target:
+        return []
+    return [r for r in results if r["function"] == target]
+
+
+def _pick_function_by_line(matches, line_hint):
+    if line_hint is None:
+        return matches[0] if len(matches) == 1 else None
+    for r in matches:
+        if r["start_line"] <= line_hint <= r["end_line"]:
             return r
     return None
 
 
-def _function_not_found_msg(results, function_name):
+def _function_not_found_msg(results, function_name, L):
     all_funcs = [r["function"] for r in results]
     if all_funcs:
-        return f"未找到函数 `{function_name}`。该文件中的函数：{', '.join(all_funcs)}"
-    return f"未找到函数 `{function_name}`。该文件中没有检测到函数。"
+        return L["err_func_not_found"].format(name=function_name, funcs=", ".join(all_funcs))
+    return L["err_func_not_found_empty"].format(name=function_name)
+
+
+def _format_function_candidates(matches, L):
+    lines = []
+    for r in sorted(matches, key=lambda x: (x.get("start_line", 0), x.get("end_line", 0))):
+        lines.append(L["err_func_candidate"].format(
+            name=r["function"], start=r["start_line"], end=r["end_line"],
+            params_label=L["func_params_label"], params=r["params"],
+        ))
+    return "\n".join(lines)
+
+
+def _function_ambiguous_msg(matches, function_name, L):
+    return L["err_func_ambiguous"].format(count=len(matches), name=function_name) + \
+        "\n" + _format_function_candidates(matches, L)
+
+
+def _function_line_hint_miss_msg(matches, function_name, line_hint, L):
+    return L["err_func_line_miss"].format(line=line_hint, name=function_name) + \
+        "\n" + _format_function_candidates(matches, L)
+
+
+def _safe_relpath(fp, project_root):
+    """计算相对路径，失败时返回文件名。"""
+    try:
+        rel = os.path.relpath(fp, project_root)
+        return rel if not rel.startswith("..") else os.path.basename(fp)
+    except Exception:
+        return os.path.basename(fp)
+
+
+def _resolve_match_result(matches, selected_name, line_hint, rel, config, L):
+    """从匹配列表中选定函数并返回报告或错误消息。"""
+    match = _pick_function_by_line(matches, line_hint)
+    if match:
+        return _format_function_report(match, rel, config)
+    if line_hint is not None:
+        return _function_line_hint_miss_msg(matches, selected_name, line_hint, L)
+    return _function_ambiguous_msg(matches, selected_name, L)
 
 
 @mcp.tool()
@@ -484,52 +734,93 @@ def analyze_function(file_path: str, function_name: str) -> str:
 
     Args:
         file_path: 文件的绝对路径
-        function_name: 要分析的函数名
+        function_name: 要分析的函数名。重名时可使用 `name@Lstart_line` 指定函数
     """
-    fp = normalize_path(os.path.expanduser(file_path))
-    if not os.path.isfile(fp):
-        return f"错误：文件不存在 - {fp}"
+    raw_fp = normalize_path(os.path.expanduser(file_path))
+    if not os.path.isfile(raw_fp):
+        return get_locale(load_config())["err_file_not_found"].format(path=raw_fp)
 
-    project_root = os.path.dirname(fp)
+    selected_name, line_hint = _parse_function_selector(function_name)
+    if not selected_name:
+        return get_locale(load_config())["err_func_name_empty"]
+
+    fp = os.path.realpath(raw_fp)
+    project_root = os.path.realpath(_resolve_file_project_root(fp))
     config = load_config(project_root)
+    L = get_locale(config)
+    config = deepcopy(config)
     config["analysis"]["min_complexity"] = 1
 
-    rel = os.path.basename(fp)
-    results, error = analyze_files([(rel, fp)], config)
+    rel = _safe_relpath(fp, project_root)
+    results, _cov_meta, error = analyze_files([(rel, fp)], config, project_root=project_root)
     if error:
-        return f"分析失败：{error}"
+        return L["err_analysis_failed"].format(error=error)
 
-    results = results or []
-    match = _find_function_in_results(results, function_name)
-    if not match:
-        return _function_not_found_msg(results, function_name)
-
-    return _format_function_report(match, rel, config)
+    matches = _find_function_matches(results or [], selected_name)
+    if not matches:
+        return _function_not_found_msg(results or [], selected_name, L)
+    return _resolve_match_result(matches, selected_name, line_hint, rel, config, L)
 
 
 
-def _format_hot_table(top, config, file_count):
+def _format_hot_table(top, qmap, config, file_count):
+    L = get_locale(config)
     lines = [
-        f"## 热点函数 Top {len(top)}（共扫描 {file_count} 个文件）",
+        f"## {L['hot_title'].format(n=len(top), files=file_count)}",
         "",
-        "| # | 文件 | 函数 | CC | CRAP | 嵌套 | MI | 评级 |",
-        "|---|------|------|----|------|------|----|------|",
+        f"| # | {L['col_file']} | {L['col_func']} | {L['col_cc']} | {L['col_crap']} | {L['col_nesting']} | {L['col_mi']} | {L['col_score']} | {L['col_level']} |",
+        "|---|------|------|----|------|------|----|--------|------|",
     ]
     for i, r in enumerate(top, 1):
-        t = get_thresholds_for_file(r["file"], config)
-        rating = rate_crap(r["crap"], t["crap"])
+        quality = qmap[result_key(r)]
+        rating = quality["overall_rating"]
+        mi_value = r.get("mi")
+        mi_display = f"{mi_value:.1f}" if isinstance(mi_value, (int, float)) else "N/A"
         lines.append(
             f"| {i} | `{r['file']}` | `{r['function']}()` | "
-            f"{r['complexity']} | {r['crap']} | {r['nesting']} | {r['mi']} | "
+            f"{r['complexity']} | {r['crap']} | {r['nesting']} | {mi_display} | "
+            f"{quality['quality_score']:.1f} | "
             f"{RATING_ICONS[rating]} |"
         )
     return "\n".join(lines)
 
 
+def _prepare_hot_analysis_config(d):
+    """为热点分析准备配置（min_complexity=1）。返回 (config, L, error_msg)。"""
+    config = load_config(d)
+    disabled_msg = _check_enabled(config)
+    if disabled_msg:
+        return None, None, disabled_msg
+    config = deepcopy(config)
+    config["analysis"]["min_complexity"] = 1
+    return config, get_locale(config), None
+
+
+def _rank_and_slice(results, config, top_n):
+    """按质量评分排序并截取前 N 个结果，返回 (top, qmap)。"""
+    qmap = {result_key(r): evaluate_result_quality(r, config) for r in results}
+    results.sort(key=lambda x: (qmap[result_key(x)]["quality_score"], -x["crap"]))
+    return results[:max(1, min(top_n, 100))], qmap
+
+
+def _scan_and_analyze(d, config, L):
+    """扫描文件并分析，返回 (results, file_count, error_msg)。"""
+    file_list = scan_all_code_files(d, config)
+    if not file_list:
+        return None, 0, L["err_no_dir_files"]
+    file_list, _ = _truncate_file_list(file_list, config)
+    results, _cov_meta, error = analyze_files(file_list, config, project_root=d)
+    if error:
+        return None, len(file_list), L["err_analysis_failed"].format(error=error)
+    if not results:
+        return None, len(file_list), L["err_all_simple"].format(files=len(file_list))
+    return results, len(file_list), None
+
+
 @mcp.tool()
 def list_hot_functions(directory: str, top_n: int = 20) -> str:
     """扫描目录下所有代码文件，找出复杂度最高的函数（热点函数）。
-    按 CRAP 评分降序排列，帮助快速定位需要重构的代码。
+    按综合评分升序排列（同分按 CRAP 降序），帮助快速定位需要重构的代码。
 
     Args:
         directory: 要扫描的目录绝对路径
@@ -537,24 +828,18 @@ def list_hot_functions(directory: str, top_n: int = 20) -> str:
     """
     d = normalize_path(os.path.expanduser(directory))
     if not os.path.isdir(d):
-        return f"错误：目录不存在 - {d}"
+        return get_locale(load_config())["err_dir_not_found"].format(path=d)
 
-    config = load_config(d)
-    config["analysis"]["min_complexity"] = 1
-    file_list = scan_all_code_files(d, config)
+    config, L, err = _prepare_hot_analysis_config(d)
+    if err:
+        return err
 
-    if not file_list:
-        return f"目录 `{d}` 下没有找到支持的代码文件。"
+    results, file_count, scan_err = _scan_and_analyze(d, config, L)
+    if scan_err:
+        return scan_err
 
-    results, error = analyze_files(file_list, config)
-    if error:
-        return f"分析失败：{error}"
-    if not results:
-        return f"扫描了 {len(file_list)} 个文件，所有函数复杂度均为 1，代码非常简洁。"
-
-    results.sort(key=lambda x: -x["crap"])
-    top = results[:max(1, min(top_n, 100))]
-    return _format_hot_table(top, config, len(file_list))
+    top, qmap = _rank_and_slice(results, config, top_n)
+    return _format_hot_table(top, qmap, config, file_count)
 
 
 if __name__ == "__main__":

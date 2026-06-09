@@ -3,11 +3,13 @@
 
   "thresholds": {
     "crap": { "excellent": 5, "good": 15, "attention": 30 },
+    "cc": { "excellent": 4, "good": 10, "attention": 20 },
     "cognitive": { "excellent": 5, "good": 10, "attention": 15 },
     "nesting": { "excellent": 2, "good": 3, "attention": 4 },
     "nloc": { "excellent": 20, "good": 50, "attention": 80 },
     "params": { "max": 5 },
-    "mi": { "good": 80, "moderate": 60, "low": 40 }
+    "gate": { "crap_factor": 1.3, "cc_factor": 1.2, "nesting_offset": 1 },
+    "mi": { "good": 75, "moderate": 55, "low": 35 }
   },
 
   "extensions": [
@@ -34,7 +36,8 @@
     "min_complexity": 2,
     "cognitive_complexity": true,
     "nesting_depth": true,
-    "maintainability_index": true
+    "maintainability_index": true,
+    "max_files": 500
   },
 
   "duplication": {
@@ -47,7 +50,6 @@
   },
 
   "report": {
-    "show_good_functions": false,
     "show_attention_functions": true,
     "show_summary": true,
     "show_advice": true,
@@ -56,7 +58,8 @@
   },
 
   "coverage": {
-    "enabled": false,
+    "enabled": true,
+    "apply_to_crap": true,
     "search_paths": [
       "coverage/lcov.info",
       "coverage/coverage.json",

@@ -16,7 +16,7 @@ disable-model-invocation: true
 
 - `/code-quality` — 分析当前项目 git 变更文件
 - `/code-quality --all` — 分析项目所有代码文件（不限于 git 变更）
-- `/code-quality --diff [base]` — 分析相对于基线分支新增/修改的代码（默认 base=main）
+- `/code-quality --diff [base]` — 分析相对于基线分支新增/修改的代码（默认 base=master）
 - `/code-quality <目录路径>` — 扫描指定目录找热点函数
 - `/code-quality <文件路径>` — 分析指定文件
 - `/code-quality <文件路径> <函数名>` — 分析单个函数
